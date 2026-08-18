@@ -1,0 +1,20 @@
+# Default ignored files
+/shelf/
+/workspace.xml
+
+# Environment and secrets
+.env
+!.env.example
+
+# Build output
+target/
+
+# Local runtime data
+uploads/
+*.log
+
+# IDE
+.idea/
+*.iml
+
+node_modules/

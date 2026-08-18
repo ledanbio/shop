@@ -1,0 +1,29 @@
+databaseChangeLog:
+  - changeSet:
+      id: 013-product-rating-aggregates
+      author: ledanbio
+      changes:
+        - addColumn:
+            tableName: products
+            columns:
+              - column:
+                  name: rating_average
+                  type: "DECIMAL(3,2)"
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+              - column:
+                  name: reviews_count
+                  type: INTEGER
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rating_updated_at
+                  type: TIMESTAMP
+        - createIndex:
+            tableName: reviews
+            indexName: idx_reviews_product_status
+            columns:
+              - column: { name: product_id }
+              - column: { name: status }

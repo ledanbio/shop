@@ -1,0 +1,95 @@
+databaseChangeLog:
+  - changeSet:
+      id: 010-product-jsonb-attributes
+      author: ledanbio
+      changes:
+        - addColumn:
+            tableName: categories
+            columns:
+              - column:
+                  name: attribute_schema
+                  type: JSONB
+                  defaultValue: '{}'
+                  constraints:
+                    nullable: false
+        - addColumn:
+            tableName: products
+            columns:
+              - column:
+                  name: sku
+                  type: VARCHAR(100)
+                  defaultValue: "MIGRATED-SKU"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: slug
+                  type: VARCHAR(255)
+                  defaultValue: "migrated-product"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: brand
+                  type: VARCHAR(100)
+              - column:
+                  name: model
+                  type: VARCHAR(150)
+              - column:
+                  name: barcode
+                  type: VARCHAR(50)
+              - column:
+                  name: old_price
+                  type: DECIMAL(10,2)
+              - column:
+                  name: currency
+                  type: VARCHAR(3)
+                  defaultValue: RUB
+                  constraints:
+                    nullable: false
+              - column:
+                  name: low_stock_threshold
+                  type: INTEGER
+                  defaultValueNumeric: 5
+                  constraints:
+                    nullable: false
+              - column:
+                  name: weight_grams
+                  type: INTEGER
+              - column:
+                  name: warranty_months
+                  type: INTEGER
+              - column:
+                  name: country_of_origin
+                  type: VARCHAR(100)
+              - column:
+                  name: is_on_sale
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: is_featured
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: attributes
+                  type: JSONB
+                  defaultValue: '{}'
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP
+        - sql:
+            sql: UPDATE products SET sku = 'MIGRATED-SKU-' || id, slug = 'migrated-product-' || id, updated_at = created_at WHERE sku = 'MIGRATED-SKU'
+        - addUniqueConstraint:
+            tableName: products
+            columnNames: sku
+            constraintName: uk_products_sku
+        - addUniqueConstraint:
+            tableName: products
+            columnNames: slug
+            constraintName: uk_products_slug
+        - sql:
+            sql: CREATE INDEX idx_products_attributes_gin ON products USING GIN (attributes)

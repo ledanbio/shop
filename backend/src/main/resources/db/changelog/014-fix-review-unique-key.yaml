@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 014-fix-review-unique-key
+      author: ledanbio
+      changes:
+        - sql:
+            sql: ALTER TABLE reviews DROP CONSTRAINT IF EXISTS uk_review_user_product_order
+        - sql:
+            sql: DELETE FROM reviews r USING reviews duplicate WHERE r.id > duplicate.id AND r.user_id = duplicate.user_id AND r.product_id = duplicate.product_id AND r.order_id = duplicate.order_id
+        - sql:
+            sql: ALTER TABLE reviews ADD CONSTRAINT uk_review_user_product_order UNIQUE (user_id, product_id, order_id)

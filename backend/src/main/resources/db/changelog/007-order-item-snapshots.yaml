@@ -1,0 +1,21 @@
+databaseChangeLog:
+  - changeSet:
+      id: 007-order-item-snapshots
+      author: ledanbio
+      changes:
+        - addColumn:
+            tableName: order_items
+            columns:
+              - column:
+                  name: product_name_snapshot
+                  type: VARCHAR(255)
+                  defaultValue: "Unknown product"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: product_image_snapshot
+                  type: VARCHAR(500)
+        - dropDefaultValue:
+            tableName: order_items
+            columnName: product_name_snapshot
+            columnDataType: VARCHAR(255)

@@ -1,0 +1,19 @@
+databaseChangeLog:
+  - include:
+      file: db/changelog/001-initial-schema.yaml
+  - include:
+      file: db/changelog/007-order-item-snapshots.yaml
+  - include:
+      file: db/changelog/008-user-profile-addresses.yaml
+  - include:
+      file: db/changelog/009-favorites.yaml
+  - include:
+      file: db/changelog/010-product-jsonb-attributes.yaml
+  - include:
+      file: db/changelog/011-remove-product-currency.yaml
+  - include:
+      file: db/changelog/012-reviews.yaml
+  - include:
+      file: db/changelog/013-product-rating-aggregates.yaml
+  - include:
+      file: db/changelog/014-fix-review-unique-key.yaml
