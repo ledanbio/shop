@@ -5,6 +5,7 @@
 # Environment and secrets
 .env
 !.env.example
+secrets/
 
 # Build output
 target/
@@ -18,3 +19,5 @@ uploads/
 *.iml
 
 node_modules/
+
+__pycache__/

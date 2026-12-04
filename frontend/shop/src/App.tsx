@@ -23,7 +23,7 @@ import { AdminView } from './features/admin';
 import { ProductReviewsModal } from './features/reviews/ProductReviewsModal';
 import { AuthModal } from './features/auth/AuthModal';
 
-import { AuthProvider } from './shared/context/AuthContext';
+import { AuthProvider, useAuth } from './shared/context/AuthContext';
 import { NotificationProvider } from './shared/context/NotificationContext';
 import { CartProvider } from './shared/context/CartContext';
 import { FavoritesProvider } from './shared/context/FavoritesContext';
@@ -320,6 +320,7 @@ const CatalogPage: React.FC<{
 
 const AppRoutes: React.FC = () => {
   const navigate = useNavigate();
+  const { isAdmin, isAuthenticated, isLoading } = useAuth();
   const [categories, setCategories] = useState<CategoryResponse[]>([]);
   const [isLoadingCategories, setIsLoadingCategories] = useState(false);
 
@@ -449,11 +450,15 @@ const AppRoutes: React.FC = () => {
           />
           <Route
             path="/admin"
-            element={
+            element={isLoading ? (
+              <div className="py-16 text-center text-gray-500" role="status">Проверка доступа…</div>
+            ) : isAuthenticated && isAdmin ? (
               <div className="animate-in fade-in duration-200">
                 <AdminView />
               </div>
-            }
+            ) : (
+              <Navigate to="/catalog" replace />
+            )}
           />
           <Route path="*" element={<Navigate to="/catalog" replace />} />
         </Routes>

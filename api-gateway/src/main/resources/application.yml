@@ -1,0 +1,99 @@
+server:
+  port: ${GATEWAY_PORT:8080}
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      routes:
+        # Plan step 8: review-service owns reviews and admin review moderation.
+        # Declared BEFORE catalog-service so the more specific
+        # /api/v1/products/*/reviews/** predicate wins over /api/v1/products/**.
+        - id: review-service
+          uri: ${REVIEW_SERVICE_URI:http://localhost:8087}
+          predicates:
+            - Path=/api/v1/products/*/reviews/**,/api/v1/admin/reviews/**
+
+        # Plan step 4: user-service owns auth, profile and admin-users.
+        - id: user-service
+          uri: ${USER_SERVICE_URI:http://localhost:8082}
+          predicates:
+            - Path=/api/v1/auth/**,/api/v1/profile/**,/api/v1/admin/users/**
+
+        # Plan step 5: catalog-service owns products, categories, filters and admin catalog.
+        - id: catalog-service
+          uri: ${CATALOG_SERVICE_URI:http://localhost:8084}
+          predicates:
+            - Path=/api/v1/products/**,/api/v1/categories/**,/api/v1/admin/categories/**,/api/v1/admin/products/**
+
+        # Plan step 5: media-service owns uploaded media assets and media upload APIs.
+        - id: media-service
+          uri: ${MEDIA_SERVICE_URI:http://localhost:8083}
+          predicates:
+            - Path=/uploads/**,/api/v1/media/**
+
+        # Plan step 6: cart-service owns Redis carts and favorites.
+        - id: cart-service
+          uri: ${CART_SERVICE_URI:http://localhost:8085}
+          predicates:
+            - Path=/api/v1/cart/**,/api/v1/favorites/**
+
+        # Plan step 7: order-service owns orders and the checkout saga.
+        - id: order-service
+          uri: ${ORDER_SERVICE_URI:http://localhost:8086}
+          predicates:
+            - Path=/api/v1/orders/**,/api/v1/admin/orders/**
+
+      globalcors:
+        cors-configurations:
+          '[/**]':
+            allowedOrigins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - PATCH
+              - DELETE
+              - OPTIONS
+            allowedHeaders: "*"
+            allowCredentials: true
+
+jwt:
+  secret: ${JWT_SECRET}
+
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8088}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:0.1}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://jaeger:4318/v1/traces}
+
+app:
+  gateway:
+    permit-all:
+      paths:
+        - "POST /api/v1/auth/login"
+        - "POST /api/v1/auth/register"
+        - "POST /api/v1/auth/refresh"
+        - "GET /api/v1/products/**"
+        - "GET /api/v1/categories/**"
+        - "GET /actuator/**"
+        - "GET /.well-known/jwks.json"
+        - "GET /uploads/**"
+        - "OPTIONS /**"

@@ -17,3 +17,9 @@ databaseChangeLog:
       file: db/changelog/013-product-rating-aggregates.yaml
   - include:
       file: db/changelog/014-fix-review-unique-key.yaml
+  - include:
+      file: db/changelog/015-split-domain-schemas.yaml
+  - include:
+      file: db/changelog/016-performance-indexes.yaml
+  - include:
+      file: db/changelog/017-user-service-extraction.yaml

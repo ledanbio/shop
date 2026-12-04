@@ -1,0 +1,38 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # Step 4 of the microservices split: extract user-service.
+  #
+  # The users table is now owned by user-service (schema shop_users). The
+  # monolith keeps only logical user IDs plus denormalized snapshots so API
+  # responses (order userEmail, review authorName) stay stable without a
+  # cross-service join.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 017-orders-user-email-snapshot
+      author: ledanbio
+      changes:
+        - sql:
+            sql: ALTER TABLE shop_orders.orders ADD COLUMN IF NOT EXISTS user_email VARCHAR(100)
+        - sql:
+            sql: >
+              UPDATE shop_orders.orders o SET user_email = u.email
+              FROM shop_users.users u
+              WHERE o.user_id = u.id AND o.user_email IS NULL
+      rollback:
+        - sql:
+            sql: ALTER TABLE shop_orders.orders DROP COLUMN IF EXISTS user_email
+
+  - changeSet:
+      id: 017-reviews-author-name-snapshot
+      author: ledanbio
+      changes:
+        - sql:
+            sql: ALTER TABLE shop_reviews.reviews ADD COLUMN IF NOT EXISTS author_name VARCHAR(101)
+        - sql:
+            sql: >
+              UPDATE shop_reviews.reviews r SET author_name = u.first_name
+              FROM shop_users.users u
+              WHERE r.user_id = u.id AND r.author_name IS NULL
+      rollback:
+        - sql:
+            sql: ALTER TABLE shop_reviews.reviews DROP COLUMN IF EXISTS author_name

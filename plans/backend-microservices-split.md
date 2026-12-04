@@ -75,6 +75,18 @@ Machine-readable plan for other models. JSON below is the source of truth.
     ]
   },
   "target_architecture": {
+    "event_bus": {
+      "tech": "Apache Kafka",
+      "why_kafka_over_rabbit": "нужен durable log для outbox/saga-компенсаций и возможность replay при добавлении новых consumer'ов (например будущей analytics-service), а не просто fire-and-forget очередь",
+      "topics": [
+        {"name": "order.events", "producers": ["order-service"], "events": ["OrderCreated", "OrderStockReserveRequested", "OrderConfirmed", "OrderCancelled", "OrderCompensationRequested"]},
+        {"name": "catalog.stock.events", "producers": ["catalog-service"], "events": ["StockReserved", "StockReserveFailed", "StockReleased"]},
+        {"name": "review.events", "producers": ["review-service"], "events": ["ReviewApproved", "ReviewRejected", "ReviewDeleted"]},
+        {"name": "*.dlq", "purpose": "dead-letter для событий, которые consumer не смог обработать после retry"}
+        ],
+      "delivery_pattern": "transactional outbox: сервис пишет событие в свою outbox-таблицу в той же транзакции, что и бизнес-изменение; отдельный relay (Debezium CDC либо polling publisher) публикует в Kafka",
+      "consumer_guarantees": "at-least-once + идемпотентные обработчики (unique event_id, дедупликация по нему в consumer'е)"
+    }
     "style": "synchronous HTTP via API Gateway plus async events for eventual consistency",
     "gateway": {
       "name": "api-gateway",
@@ -101,7 +113,28 @@ Machine-readable plan for other models. JSON below is the source of truth.
         {"id": "favorites", "predicates": ["/api/v1/favorites/**"], "uri": "lb://cart-service"},
         {"id": "orders", "predicates": ["/api/v1/orders/**", "/api/v1/admin/orders/**"], "uri": "lb://order-service"},
         {"id": "media", "predicates": ["/uploads/**"], "uri": "lb://media-service"}
-      ]
+      ],
+      "rate_limiting": {
+        "tier_strict": {
+          "targets": ["/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/refresh"],
+          "why": "brute-force / credential stuffing, цена атаки высокая",
+          "limit_example": "5-10 req/min per IP+account"
+        },
+        "tier_moderate": {
+          "targets": ["/api/v1/cart/**", "/api/v1/orders/** (POST)", "/api/v1/favorites/**", "/api/v1/products/*/reviews/** (POST)"],
+          "why": "пишущие операции от имени пользователя, могут использоваться для спама/абьюза (fake orders, review bombing)",
+          "limit_example": "20-60 req/min per user"
+        },
+        "tier_light_or_none": {
+          "targets": ["/api/v1/products/** (GET)", "/api/v1/categories/** (GET)"],
+          "why": "публичный read-heavy трафик, каталог должен быть быстрым и доступным; здесь важнее кэширование (Redis/CDN), чем rate limit — агрессивный лимит просто ухудшит SEO-краулинг и обычных пользователей",
+          "recommendation": "либо очень высокий лимит (защита от DDoS, не от обычных юзеров), либо полагаться на CDN/edge-caching"
+        },
+        "admin_endpoints": {
+          "targets": ["/api/v1/admin/**"],
+          "recommendation": "rate limit не приоритет — эти эндпоинты и так за ролью admin; важнее сетевые ограничения (IP allowlist / VPN) на уровне gateway или инфраструктуры, чем per-request лимит"
+        }
+      }
     },
     "services": [
       {
@@ -139,9 +172,12 @@ Machine-readable plan for other models. JSON below is the source of truth.
       },
       {
         "id": "media-service",
-        "owns": ["uploads"],
-        "code_to_move": ["FileStorageService", "admin product image upload"]
+        "storage": {
+          "current": "local disk volume product-uploads (dev-only)",
+          "revisit_before_prod": true,
+          "reason": "локальный volume не переживёт горизонтальное масштабирование media-service и репликацию между нодами; менять на S3-совместимое (MinIO/S3) нужно до первого прод-деплоя, не раньше"
       }
+}
     ]
   },
   "steps": [
@@ -202,29 +238,36 @@ Machine-readable plan for other models. JSON below is the source of truth.
     },
     {
       "id": 7,
-      "title": "Extract order-service with checkout saga",
+      "title": "Extract order-service with checkout saga (Kafka-based)",
       "actions": [
         "Move orders",
-        "Replace single transaction stock decrement with saga"
-      ]
-    },
-    {
-      "id": 8,
-      "title": "Extract review-service",
-      "actions": [
-        "Move reviews",
-        "Update catalog ratings via events not direct writes"
-      ]
-    },
-    {
-      "id": 9,
-      "title": "Platform hardening",
-      "actions": [
-        "Per-service health metrics tracing Liquibase",
-        "JWKS internal auth idempotency outbox",
-        "Remove monolith from docker-compose"
-      ]
-    }
+        "order-service публикует OrderStockReserveRequested в order.events",
+        "catalog-service consumer резервирует сток атомарным UPDATE ... WHERE stock >= qty, публикует StockReserved /   StockReserveFailed",
+        "order-service по StockReserved подтверждает заказ и чистит корзину, по StockReserveFailed — отменяет заказ",
+        "outbox-таблица + relay в обоих сервисах (order-service, catalog-service) с самого начала шага",
+        "идемпотентные consumer'ы: дедупликация по event_id"
+        ]
+      },
+{
+  "id": 8,
+  "title": "Extract review-service",
+  "actions": [
+    "Move reviews",
+    "review-service публикует ReviewApproved/Rejected/Deleted через outbox в review.events",
+    "catalog-service consumer обновляет product rating aggregate асинхронно (а не прямой записью)",
+    "явно заложить окно неконсистентности рейтинга (секунды) — не блокирующее для UX"
+  ]
+},
+{
+  "id": 9,
+  "title": "Platform hardening",
+  "actions": [
+    "Per-service health metrics tracing Liquibase",
+    "JWKS internal auth",
+    "Kafka: настроить DLQ, мониторинг consumer lag, схемы событий (Avro/JSON Schema + registry, если понадобится совместимость версий)",
+    "Remove monolith from docker-compose"
+  ]
+}
   ],
   "data_ownership_matrix": [
     {"entity": "User", "owner": "user-service"},

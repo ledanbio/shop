@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
-import org.springframework.data.redis.serializer.Jackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 
 import java.time.Duration;
@@ -18,8 +18,7 @@ public class CacheConfig {
 
     @Bean
     public CacheManager cacheManager(RedisConnectionFactory connectionFactory) {
-        Jackson2JsonRedisSerializer<Object> valueSerializer =
-                new Jackson2JsonRedisSerializer<>(Object.class);
+        GenericJackson2JsonRedisSerializer valueSerializer = new GenericJackson2JsonRedisSerializer();
         RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
                 .entryTtl(Duration.ofMinutes(10))
                 .serializeValuesWith(
@@ -27,12 +26,14 @@ public class CacheConfig {
                                 .fromSerializer(valueSerializer)
                 )
                 .disableCachingNullValues()
-                .prefixCacheNameWith("shop:v2:");
+                .prefixCacheNameWith("shop:v3:");
 
         return RedisCacheManager.builder(connectionFactory)
                 .cacheDefaults(config)
                 .withCacheConfiguration("categories",
                         config.entryTtl(Duration.ofMinutes(600))) // Категории живут дольше
+                .withCacheConfiguration("filters",
+                        config.entryTtl(Duration.ofSeconds(60))) // Фасеты кэшируются с TTL 60 сек
                 .build();
     }
 }

@@ -1,0 +1,232 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # catalog-service own schema history (plan step 5).
+  #
+  # The tables already exist on the shared shop database (created by the
+  # monolith changelog 001/010/011/013 and moved into shop_catalog by 015),
+  # so every statement is idempotent. On a fresh database (e.g. integration tests)
+  # this changelog creates the shop_catalog schema from scratch.
+  #
+  # The changelog table itself is `catalog_service_changelog` in the default
+  # schema, so it never clashes with the monolith's `databasechangelog`.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: cs-001-create-schema
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_catalog
+
+  - changeSet:
+      id: cs-002-create-categories
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_catalog.categories (
+                id BIGSERIAL PRIMARY KEY,
+                name VARCHAR(100) NOT NULL,
+                description VARCHAR(255),
+                attribute_schema JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_categories_name') THEN
+                  ALTER TABLE shop_catalog.categories ADD CONSTRAINT uk_categories_name UNIQUE (name);
+                END IF;
+              END $$
+
+  - changeSet:
+      id: cs-003-create-products
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_catalog.products (
+                id BIGSERIAL PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                sku VARCHAR(100) NOT NULL,
+                slug VARCHAR(255) NOT NULL,
+                brand VARCHAR(100),
+                model VARCHAR(150),
+                barcode VARCHAR(50),
+                description TEXT,
+                price DECIMAL(10,2) NOT NULL,
+                old_price DECIMAL(10,2),
+                stock_quantity INTEGER NOT NULL DEFAULT 0,
+                low_stock_threshold INTEGER NOT NULL DEFAULT 5,
+                weight_grams INTEGER,
+                warranty_months INTEGER,
+                country_of_origin VARCHAR(100),
+                image_url VARCHAR(500),
+                category_id BIGINT,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                is_on_sale BOOLEAN NOT NULL DEFAULT FALSE,
+                is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+                rating_average DECIMAL(3,2) NOT NULL DEFAULT 0.00,
+                reviews_count INTEGER NOT NULL DEFAULT 0,
+                rating_updated_at TIMESTAMP,
+                attributes JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP,
+                deleted_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_products_sku') THEN
+                  ALTER TABLE shop_catalog.products ADD CONSTRAINT uk_products_sku UNIQUE (sku);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_products_slug') THEN
+                  ALTER TABLE shop_catalog.products ADD CONSTRAINT uk_products_slug UNIQUE (slug);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_products_category') THEN
+                  ALTER TABLE shop_catalog.products
+                    ADD CONSTRAINT fk_products_category
+                    FOREIGN KEY (category_id) REFERENCES shop_catalog.categories (id) ON DELETE SET NULL;
+                END IF;
+              END $$
+
+  - changeSet:
+      id: cs-004-enable-pg-trgm
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE EXTENSION IF NOT EXISTS pg_trgm
+
+  - changeSet:
+      id: cs-005-create-indexes
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_products_name_trgm ON shop_catalog.products USING GIN (lower(name) gin_trgm_ops)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_products_description_trgm ON shop_catalog.products USING GIN (lower(description) gin_trgm_ops)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_categories_name_trgm ON shop_catalog.categories USING GIN (lower(name) gin_trgm_ops)
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_category
+              ON shop_catalog.products (category_id)
+              WHERE is_active = true AND deleted_at IS NULL
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_category_brand
+              ON shop_catalog.products (category_id, brand)
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_category_price
+              ON shop_catalog.products (category_id, price)
+              WHERE is_active = true AND deleted_at IS NULL
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_price
+              ON shop_catalog.products (price)
+              WHERE is_active = true AND deleted_at IS NULL
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_brand_lower
+              ON shop_catalog.products (LOWER(brand))
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_active_category_brand_lower
+              ON shop_catalog.products (category_id, LOWER(brand))
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_products_not_deleted_created_at
+              ON shop_catalog.products (created_at DESC)
+              WHERE deleted_at IS NULL
+
+  # ---------------------------------------------------------------------------
+  # Plan step 7: checkout saga (Kafka). catalog-service is a saga participant:
+  # it consumes OrderStockReserveRequested/OrderCompensationRequested and
+  # publishes StockReserved/StockReserveFailed/StockReleased via a transactional
+  # outbox. All statements are idempotent for the shared shop database.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: cs-006-transactional-outbox
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_catalog.outbox_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                aggregate_id VARCHAR(64) NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                published_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_outbox_event_id') THEN
+                  ALTER TABLE shop_catalog.outbox_events ADD CONSTRAINT uk_outbox_event_id UNIQUE (event_id);
+                END IF;
+              END $$
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_outbox_unpublished
+              ON shop_catalog.outbox_events (published_at) WHERE published_at IS NULL
+
+  - changeSet:
+      id: cs-007-consumed-events
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_catalog.consumed_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                consumer VARCHAR(64) NOT NULL,
+                received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_consumed_event_id') THEN
+                  ALTER TABLE shop_catalog.consumed_events ADD CONSTRAINT uk_consumed_event_id UNIQUE (event_id, consumer);
+                END IF;
+              END $$
+
+  - changeSet:
+      id: cs-008-stock-reservations
+      author: ledanbio
+      comment: "Reservation ledger for saga compensation (exact stock release)"
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_catalog.stock_reservations (
+                id BIGSERIAL PRIMARY KEY,
+                order_id BIGINT NOT NULL,
+                product_id BIGINT NOT NULL,
+                quantity INTEGER NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_stock_reservation') THEN
+                  ALTER TABLE shop_catalog.stock_reservations
+                    ADD CONSTRAINT uk_stock_reservation UNIQUE (order_id, product_id);
+                END IF;
+              END $$
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_stock_reservations_order
+              ON shop_catalog.stock_reservations (order_id)

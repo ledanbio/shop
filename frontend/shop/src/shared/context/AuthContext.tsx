@@ -27,6 +27,24 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// The role claim is used only to hide/guard UI routes. The API remains the
+// authorization authority and rejects unauthorized requests independently.
+const tokenHasAdminRole = (token: string): boolean => {
+  try {
+    const encodedPayload = token.split('.')[1];
+    if (!encodedPayload) return false;
+
+    const base64 = encodedPayload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const bytes = Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder().decode(bytes)) as { roles?: unknown; role?: unknown };
+    const roles = Array.isArray(claims.roles) ? claims.roles : [claims.role];
+    return roles.some((role) => role === 'ROLE_ADMIN' || role === 'ADMIN');
+  } catch {
+    return false;
+  }
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
@@ -52,6 +70,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsAdmin(false);
       return;
     }
+    setIsAdmin(tokenHasAdminRole(token));
     try {
       const prof = await api.profile.get();
       setProfile(prof);
@@ -61,14 +80,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firstName: prof.firstName,
         lastName: prof.lastName,
       });
-      // The profile endpoint does not expose the user's role. The admin-only
-      // endpoint is used as the source of truth for the UI visibility check.
-      try {
-        const users = await api.admin.users.getAll();
-        setIsAdmin(users.some((candidate) => candidate.id === prof.id && candidate.role === 'ADMIN'));
-      } catch {
-        setIsAdmin(false);
-      }
     } catch {
       // If token expired or failed, fallback to local storage if available
       const stored = tokenStorage.getUser();

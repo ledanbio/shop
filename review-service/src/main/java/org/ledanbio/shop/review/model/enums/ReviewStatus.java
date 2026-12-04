@@ -1,0 +1,5 @@
+package org.ledanbio.shop.review.model.enums;
+
+public enum ReviewStatus {
+    PENDING, APPROVED, REJECTED
+}

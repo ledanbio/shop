@@ -1,0 +1,134 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # order-service own schema history (plan step 7).
+  #
+  # The orders/order_items tables already exist on the shared shop database
+  # (created by the monolith changelog 001 and moved into shop_orders by 015),
+  # so every statement is idempotent. On a fresh database (e.g. integration
+  # tests) this changelog creates the shop_orders schema and tables from scratch.
+  #
+  # The changelog table itself is `order_service_changelog` in the default
+  # schema, so it never clashes with the monolith's `databasechangelog`.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: os-001-create-schema
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_orders
+
+  - changeSet:
+      id: os-002-create-orders
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_orders.orders (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                user_email VARCHAR(100),
+                total_amount DECIMAL(12,2) NOT NULL,
+                delivery_address VARCHAR(1000) NOT NULL,
+                delivery_phone VARCHAR(30) NOT NULL,
+                payment_method VARCHAR(50) NOT NULL,
+                comment VARCHAR(1000),
+                status VARCHAR(30) NOT NULL DEFAULT 'NEW',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_orders_total_non_negative') THEN
+                  ALTER TABLE shop_orders.orders ADD CONSTRAINT chk_orders_total_non_negative CHECK (total_amount >= 0);
+                END IF;
+              END $$
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_orders_user_created_at ON shop_orders.orders (user_id, created_at DESC)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_orders_status ON shop_orders.orders (status)
+
+  - changeSet:
+      id: os-003-create-order-items
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_orders.order_items (
+                id BIGSERIAL PRIMARY KEY,
+                order_id BIGINT NOT NULL,
+                product_id BIGINT NOT NULL,
+                product_name_snapshot VARCHAR(255) NOT NULL DEFAULT 'Unknown product',
+                product_image_snapshot VARCHAR(500),
+                quantity INTEGER NOT NULL,
+                snapshot_price DECIMAL(10,2) NOT NULL
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_order_items_order') THEN
+                  ALTER TABLE shop_orders.order_items
+                    ADD CONSTRAINT fk_order_items_order
+                    FOREIGN KEY (order_id) REFERENCES shop_orders.orders (id) ON DELETE CASCADE;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_order_items_quantity_positive') THEN
+                  ALTER TABLE shop_orders.order_items ADD CONSTRAINT chk_order_items_quantity_positive CHECK (quantity > 0);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_order_items_snapshot_price_positive') THEN
+                  ALTER TABLE shop_orders.order_items ADD CONSTRAINT chk_order_items_snapshot_price_positive CHECK (snapshot_price > 0);
+                END IF;
+              END $$
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON shop_orders.order_items (order_id)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON shop_orders.order_items (product_id)
+
+  - changeSet:
+      id: os-004-transactional-outbox
+      author: ledanbio
+      comment: "Transactional outbox (plan step 7): events written atomically with business changes"
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_orders.outbox_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                aggregate_id VARCHAR(64) NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                published_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_outbox_event_id') THEN
+                  ALTER TABLE shop_orders.outbox_events ADD CONSTRAINT uk_outbox_event_id UNIQUE (event_id);
+                END IF;
+              END $$
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_outbox_unpublished ON shop_orders.outbox_events (published_at) WHERE published_at IS NULL
+
+  - changeSet:
+      id: os-005-consumed-events
+      author: ledanbio
+      comment: "Idempotent consumers (plan step 7): dedup by event_id"
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_orders.consumed_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                consumer VARCHAR(64) NOT NULL,
+                received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_consumed_event_id') THEN
+                  ALTER TABLE shop_orders.consumed_events ADD CONSTRAINT uk_consumed_event_id UNIQUE (event_id, consumer);
+                END IF;
+              END $$

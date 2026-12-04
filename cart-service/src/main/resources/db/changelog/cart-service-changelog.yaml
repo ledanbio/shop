@@ -1,0 +1,48 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # cart-service own schema history (plan step 6).
+  #
+  # The favorites table already exists on the shared shop database (created by
+  # the monolith changelog 009 and moved into shop_cart by 015), so the DDL is
+  # idempotent. On a fresh database (e.g. integration tests) this changelog
+  # creates the shop_cart schema and the favorites table from scratch.
+  #
+  # Cart data lives in Redis (hash cart:{userId}), no table needed.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: crt-001-create-schema
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_cart
+
+  - changeSet:
+      id: crt-002-create-favorites
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_cart.favorites (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                product_id BIGINT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_favorites_user_product') THEN
+                  ALTER TABLE shop_cart.favorites
+                    ADD CONSTRAINT uk_favorites_user_product UNIQUE (user_id, product_id);
+                END IF;
+              END $$
+
+  - changeSet:
+      id: crt-003-favorites-indexes
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_favorites_user
+              ON shop_cart.favorites (user_id)

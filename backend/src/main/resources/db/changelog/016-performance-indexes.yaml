@@ -1,0 +1,165 @@
+databaseChangeLog:
+  - changeSet:
+      id: 016-enable-pg-trgm
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE EXTENSION IF NOT EXISTS pg_trgm
+
+  # ---------------------------------------------------------------------------
+  # Search: hasSearch()/relevanceOrder() do LIKE '%...%' on lower(name),
+  # lower(description), lower(category.name) — needs trigram GIN indexes,
+  # a plain btree can never support a leading-wildcard LIKE.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 016-trgm-search-indexes
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE INDEX idx_products_name_trgm ON shop_catalog.products USING GIN (lower(name) gin_trgm_ops)
+        - sql:
+            sql: CREATE INDEX idx_products_description_trgm ON shop_catalog.products USING GIN (lower(description) gin_trgm_ops)
+        - sql:
+            sql: CREATE INDEX idx_categories_name_trgm ON shop_catalog.categories USING GIN (lower(name) gin_trgm_ops)
+
+  # ---------------------------------------------------------------------------
+  # Facets: findCategoryFacets/findBrandFacets/findPriceRange/findAllAttributeFacets
+  # share the predicate is_active = true AND deleted_at IS NULL (+ optional
+  # category_id). Partial indexes cover exactly that hot subset instead of
+  # relying on BitmapAnd over two separate full indexes.
+  #
+  # NOTE: idx_products_active_deleted (is_active, deleted_at) from 006 is
+  # deliberately NOT dropped here. It looked redundant on paper, but that
+  # needs confirming with EXPLAIN (ANALYZE, BUFFERS) against real query
+  # shapes first — some paths may filter on deleted_at alone. Drop it in a
+  # follow-up migration once verified unused.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 016-partial-facet-indexes
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_category
+              ON shop_catalog.products (category_id)
+              WHERE is_active = true AND deleted_at IS NULL
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_category_brand
+              ON shop_catalog.products (category_id, brand)
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_category_price
+              ON shop_catalog.products (category_id, price)
+              WHERE is_active = true AND deleted_at IS NULL
+
+  # findPriceRange(null) / general-catalog min/max has no category_id
+  # predicate, so (category_id, price) above doesn't serve it well.
+  - changeSet:
+      id: 016-price-range-no-category-index
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_price
+              ON shop_catalog.products (price)
+              WHERE is_active = true AND deleted_at IS NULL
+
+  # hasBrands() filters on lower(brand) IN (...) — needs an expression index;
+  # a plain index on brand won't be used under lower(). Scoped to the same
+  # "live product" subset as the other facet indexes, plus a category-scoped
+  # composite since brand filtering usually happens inside a category.
+  - changeSet:
+      id: 016-brand-lower-indexes
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_brand_lower
+              ON shop_catalog.products (LOWER(brand))
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_active_category_brand_lower
+              ON shop_catalog.products (category_id, LOWER(brand))
+              WHERE is_active = true AND deleted_at IS NULL
+                AND brand IS NOT NULL AND brand <> ''
+
+  # findAllActive() as currently written filters ONLY on deleted_at IS NULL
+  # (no is_active predicate) and sorts by created_at DESC — the index has to
+  # match that actual predicate, not the is_active+deleted_at pattern used
+  # elsewhere. If findAllActive() is meant to return only active products,
+  # fix the JPQL first and swap this for an is_active+deleted_at index.
+  - changeSet:
+      id: 016-not-deleted-created-at-index
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_not_deleted_created_at
+              ON shop_catalog.products (created_at DESC)
+              WHERE deleted_at IS NULL
+
+  # ---------------------------------------------------------------------------
+  # hasAttribute() moves from jsonb_extract_path_text() to @> containment
+  # (see ProductSpecification patch). Since the query only ever uses
+  # containment (never ?, ?|, ?&), jsonb_path_ops is the smaller/faster GIN
+  # variant — replace the jsonb_ops GIN index from changelog 010.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 016-attributes-gin-path-ops
+      author: ledanbio
+      changes:
+        - sql:
+            sql: DROP INDEX IF EXISTS shop_catalog.idx_products_attributes_gin
+        - sql:
+            sql: >
+              CREATE INDEX idx_products_attributes_gin
+              ON shop_catalog.products USING GIN (attributes jsonb_path_ops)
+
+  # ---------------------------------------------------------------------------
+  # 015 dropped cross-domain FKs in favor of logical IDs. A FK never implied
+  # an index on the child column in Postgres, so these lookups were already
+  # unindexed before 015 — dropping the FK just made the gap more visible.
+  #
+  # idx_order_items_order_id and idx_review_images_review_id are safe
+  # defaults: both tables are near-always queried by their parent. The
+  # product_id indexes below are workload-dependent — keep them only if
+  # there's a real reverse lookup (e.g. verified-purchase checks for
+  # reviews); confirm against pg_stat_user_indexes and drop if unused.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 016-post-fk-drop-lookup-indexes
+      author: ledanbio
+      changes:
+        - createIndex:
+            tableName: order_items
+            schemaName: shop_orders
+            indexName: idx_order_items_order_id
+            columns:
+              - column:
+                  name: order_id
+        - createIndex:
+            tableName: order_items
+            schemaName: shop_orders
+            indexName: idx_order_items_product_id
+            columns:
+              - column:
+                  name: product_id
+        - createIndex:
+            tableName: review_images
+            schemaName: shop_reviews
+            indexName: idx_review_images_review_id
+            columns:
+              - column:
+                  name: review_id
+        - createIndex:
+            tableName: favorites
+            schemaName: shop_cart
+            indexName: idx_favorites_product_id
+            columns:
+              - column:
+                  name: product_id

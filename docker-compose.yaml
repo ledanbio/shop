@@ -26,9 +26,68 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  # Kafka for the checkout saga and transactional outbox (plan step 7).
+  kafka:
+    image: apache/kafka:3.9.1
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: "0"
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Local OTLP collector/backend for traces. Metrics are scraped from each
+  # service's internal /actuator/prometheus endpoint by deployment tooling.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    restart: unless-stopped
+    command: ["--kafka.server=kafka:9092", "--group.filter=.*"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
+      - prometheus-data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - kafka-exporter
+
+  # user-service (plan step 4): auth, profile, saved addresses, admin users.
+  user-service:
     build:
-      context: ./backend
+      context: ./user-service
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
@@ -36,19 +95,179 @@ services:
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-shop}
       REDIS_HOST: redis
-      UPLOAD_PATH: /app/uploads/products
-      CORS_ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
-    ports:
-      - "${BACKEND_PORT:-8080}:8080"
-    volumes:
-      - product-uploads:/app/uploads/products
+      SERVER_PORT: "8082"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
 
+  # media-service (plan step 5): file uploads and serving /uploads/**.
+  media-service:
+    build:
+      context: ./media-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SERVER_PORT: "8083"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      UPLOAD_PATH: /app/uploads/products
+      UPLOAD_BASE_URL: /uploads/products
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    volumes:
+      - product-uploads:/app/uploads/products
+
+  # catalog-service (plan step 5): products, categories, filters, internal stock API.
+  # Plan step 7: also a Kafka saga participant (reserves stock for orders).
+  catalog-service:
+    build:
+      context: ./catalog-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-shop}
+      REDIS_HOST: redis
+      SERVER_PORT: "8084"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      MEDIA_SERVICE_URL: http://media-service:8083
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TOPIC_ORDER_EVENTS: order.events
+      TOPIC_CATALOG_STOCK_EVENTS: catalog.stock.events
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      media-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+  # order-service (plan step 7): orders, checkout saga via Kafka.
+  order-service:
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+      - ./secrets/internal-jwt-private.env
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-shop}
+      REDIS_HOST: redis
+      SERVER_PORT: "8086"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      CATALOG_SERVICE_URL: http://catalog-service:8084
+      CART_SERVICE_URL: http://cart-service:8085
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TOPIC_ORDER_EVENTS: order.events
+      TOPIC_CATALOG_STOCK_EVENTS: catalog.stock.events
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+      cart-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+  # cart-service (plan step 6): Redis carts and favorites.
+  cart-service:
+    build:
+      context: ./cart-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+      - ./secrets/internal-jwt-private.env
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-shop}
+      REDIS_HOST: redis
+      SERVER_PORT: "8085"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      CATALOG_SERVICE_URL: http://catalog-service:8084
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+
+  # review-service (plan step 8): reviews, moderation, review.events (Kafka).
+  # Catalog consumes review.events to update product rating aggregates.
+  review-service:
+    build:
+      context: ./review-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+      - ./secrets/internal-jwt-private.env
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-shop}
+      SERVER_PORT: "8087"
+      INTERNAL_JWKS_URI: http://api-gateway:8080/.well-known/jwks.json
+      CATALOG_SERVICE_URL: http://catalog-service:8084
+      ORDER_SERVICE_URL: http://order-service:8086
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TOPIC_REVIEW_EVENTS: review.events
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      postgres:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+      order-service:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+
+  # Single public entry point: JWT validation, CORS and routing to services.
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./secrets/internal-jwt-public.env
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      MANAGEMENT_PORT: "8088"
+      USER_SERVICE_URI: http://user-service:8082
+      CATALOG_SERVICE_URI: http://catalog-service:8084
+      CART_SERVICE_URI: http://cart-service:8085
+      ORDER_SERVICE_URI: http://order-service:8086
+      REVIEW_SERVICE_URI: http://review-service:8087
+      MEDIA_SERVICE_URI: http://media-service:8083
+      CORS_ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      - user-service
+      - catalog-service
+      - cart-service
+      - order-service
+      - review-service
+      - media-service
+      - jaeger
+
 volumes:
   postgres-data:
   redis-data:
   product-uploads:
+  kafka-data:
+  prometheus-data:

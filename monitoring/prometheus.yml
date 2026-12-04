@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: spring-services
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - api-gateway:8088
+          - user-service:8082
+          - catalog-service:8084
+          - cart-service:8085
+          - order-service:8086
+          - review-service:8087
+          - media-service:8083
+
+  - job_name: kafka-consumer-lag
+    static_configs:
+      - targets: [kafka-exporter:9308]

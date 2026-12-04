@@ -1,0 +1,65 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # Step 3 of the microservices split: logical database separation.
+  # Each domain gets its own schema:
+  #   shop_users    -> users, saved_addresses
+  #   shop_catalog  -> categories, products
+  #   shop_cart     -> favorites
+  #   shop_orders   -> orders, order_items
+  #   shop_reviews  -> reviews, review_images
+  # Cross-domain FKs are dropped and replaced by logical IDs
+  # (order-item snapshots already exist since changelog 007).
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: 015-create-domain-schemas
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_users
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_catalog
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_cart
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_orders
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_reviews
+  - changeSet:
+      id: 015-drop-cross-domain-foreign-keys
+      author: ledanbio
+      comment: "Logical IDs instead of DB-level FKs across domains"
+      changes:
+        - sql:
+            sql: ALTER TABLE favorites DROP CONSTRAINT IF EXISTS fk_favorites_user
+        - sql:
+            sql: ALTER TABLE favorites DROP CONSTRAINT IF EXISTS fk_favorites_product
+        - sql:
+            sql: ALTER TABLE orders DROP CONSTRAINT IF EXISTS fk_orders_user
+        - sql:
+            sql: ALTER TABLE order_items DROP CONSTRAINT IF EXISTS fk_order_items_product
+        - sql:
+            sql: ALTER TABLE reviews DROP CONSTRAINT IF EXISTS fk_reviews_user
+        - sql:
+            sql: ALTER TABLE reviews DROP CONSTRAINT IF EXISTS fk_reviews_product
+  - changeSet:
+      id: 015-move-tables-to-domain-schemas
+      author: ledanbio
+      changes:
+        - sql:
+            sql: ALTER TABLE users SET SCHEMA shop_users
+        - sql:
+            sql: ALTER TABLE saved_addresses SET SCHEMA shop_users
+        - sql:
+            sql: ALTER TABLE categories SET SCHEMA shop_catalog
+        - sql:
+            sql: ALTER TABLE products SET SCHEMA shop_catalog
+        - sql:
+            sql: ALTER TABLE favorites SET SCHEMA shop_cart
+        - sql:
+            sql: ALTER TABLE orders SET SCHEMA shop_orders
+        - sql:
+            sql: ALTER TABLE order_items SET SCHEMA shop_orders
+        - sql:
+            sql: ALTER TABLE reviews SET SCHEMA shop_reviews
+        - sql:
+            sql: ALTER TABLE review_images SET SCHEMA shop_reviews

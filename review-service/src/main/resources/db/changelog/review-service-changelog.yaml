@@ -1,0 +1,127 @@
+databaseChangeLog:
+  # ---------------------------------------------------------------------------
+  # review-service own schema history (plan step 8).
+  #
+  # The reviews/review_images tables already exist on the shared shop database
+  # (created by the monolith changelogs 012/013/014 and moved into shop_reviews
+  # by 015), so every statement is idempotent. On a fresh database (e.g.
+  # integration tests) this changelog creates the shop_reviews schema and the
+  # outbox / consumed-events tables from scratch.
+  #
+  # The changelog table itself is `review_service_changelog` in the default
+  # schema, so it never clashes with the monolith's `databasechangelog`.
+  # ---------------------------------------------------------------------------
+  - changeSet:
+      id: rs-001-create-schema
+      author: ledanbio
+      changes:
+        - sql:
+            sql: CREATE SCHEMA IF NOT EXISTS shop_reviews
+
+  - changeSet:
+      id: rs-002-create-reviews
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_reviews.reviews (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                author_name VARCHAR(101),
+                product_id BIGINT NOT NULL,
+                order_id BIGINT NOT NULL,
+                rating INTEGER NOT NULL,
+                title VARCHAR(150),
+                text TEXT,
+                status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_review_user_product_order') THEN
+                  ALTER TABLE shop_reviews.reviews
+                    ADD CONSTRAINT uk_review_user_product_order UNIQUE (user_id, product_id, order_id);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_reviews_rating') THEN
+                  ALTER TABLE shop_reviews.reviews ADD CONSTRAINT chk_reviews_rating CHECK (rating BETWEEN 1 AND 5);
+                END IF;
+              END $$
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_reviews_product_status ON shop_reviews.reviews (product_id, status)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_reviews_product_created ON shop_reviews.reviews (product_id, created_at DESC)
+
+  - changeSet:
+      id: rs-003-create-review-images
+      author: ledanbio
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_reviews.review_images (
+                review_id BIGINT NOT NULL,
+                image_url VARCHAR(500) NOT NULL
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_review_images_review') THEN
+                  ALTER TABLE shop_reviews.review_images
+                    ADD CONSTRAINT fk_review_images_review
+                    FOREIGN KEY (review_id) REFERENCES shop_reviews.reviews (id) ON DELETE CASCADE;
+                END IF;
+              END $$
+
+  - changeSet:
+      id: rs-004-transactional-outbox
+      author: ledanbio
+      comment: "Transactional outbox (plan step 8): events written atomically with review status changes"
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_reviews.outbox_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                aggregate_id VARCHAR(64) NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                published_at TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_outbox_event_id') THEN
+                  ALTER TABLE shop_reviews.outbox_events ADD CONSTRAINT uk_outbox_event_id UNIQUE (event_id);
+                END IF;
+              END $$
+        - sql:
+            sql: >
+              CREATE INDEX IF NOT EXISTS idx_outbox_unpublished
+              ON shop_reviews.outbox_events (published_at) WHERE published_at IS NULL
+
+  - changeSet:
+      id: rs-005-consumed-events
+      author: ledanbio
+      comment: "Idempotent consumers (plan step 8): dedup by event_id"
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS shop_reviews.consumed_events (
+                id BIGSERIAL PRIMARY KEY,
+                event_id VARCHAR(64) NOT NULL,
+                consumer VARCHAR(64) NOT NULL,
+                received_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+              )
+        - sql:
+            splitStatements: false
+            sql: >
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uk_consumed_event_id') THEN
+                  ALTER TABLE shop_reviews.consumed_events ADD CONSTRAINT uk_consumed_event_id UNIQUE (event_id, consumer);
+                END IF;
+              END $$
